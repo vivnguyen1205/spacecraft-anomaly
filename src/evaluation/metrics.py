@@ -25,15 +25,6 @@ def flags_to_events(flags: np.ndarray) -> list[tuple[int, int]]:
         >>> flags_to_events(np.array([False, True, True, False, True]))
         [(1, 2), (4, 4)]
     """
-    # Plan (loop version):
-    #   keep track of whether you're currently inside an event, and where it started
-    #   for each index i and flag:
-    #       flag is True and you're NOT inside an event  -> an event starts at i
-    #       flag is False and you ARE inside an event    -> the event ended at i - 1
-    #   after the loop: if you're still inside an event, it ends at the last index
-    #
-    # Edge cases to test: starts at index 0, ends on the last index,
-    # all False, all True, a single-step event.
     events = []
     inside = False
     start = 0
@@ -47,3 +38,84 @@ def flags_to_events(flags: np.ndarray) -> list[tuple[int, int]]:
     if inside:
         events.append((start, len(flags)-1))
     return events
+
+
+def overlaps(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """True if two inclusive (start, end) ranges share at least one time step.
+
+    Example:
+        >>> overlaps((1, 3), (3, 5))   # share step 3
+        True
+        >>> overlaps((1, 3), (4, 5))   # 3 and 4 are neighbours, not shared
+        False
+    """
+    return a[0] <= b[1] and b[0] <= a[1]
+
+
+
+def match_events(
+    pred: list[tuple[int, int]], labels: list[tuple[int, int]]
+) -> dict[str, int]:
+    """Count true positives, false positives and false negatives at event level.
+
+    - TP: a labelled event overlapped by at least one predicted event.
+    - FN: a labelled event overlapped by no predicted event.
+    - FP: a predicted event that overlaps no labelled event.
+
+    TP and FN are counted over labels; FP over predictions. So 10 predictions
+    inside one anomaly still count as 1 TP, and each stray alarm is 1 FP.
+
+    Args:
+        pred: predicted events, e.g. from flags_to_events.
+        labels: labelled anomaly ranges for the same channel.
+
+    Returns:
+        {"tp": ..., "fp": ..., "fn": ...}
+
+    Example:
+        >>> match_events(pred=[(2, 3), (5, 6), (20, 21)],
+        ...              labels=[(0, 10), (30, 40)])
+        {'tp': 1, 'fp': 1, 'fn': 1}
+    """
+    tp = 0
+    fn = 0
+    # Loop 1, over labels: each labelled anomaly is either caught or missed.
+    for label in labels:
+        if any(overlaps(label, p) for p in pred):
+            tp += 1
+        else:
+            fn += 1
+
+    fp = 0
+    # Loop 2, over predictions: an alarm that touches no label is a false alarm.
+    for p in pred:
+        if not any(overlaps(p, label) for label in labels):
+            fp += 1
+
+    return {"tp": tp, "fp": fp, "fn": fn}
+
+
+def prf1(tp: int, fp: int, fn: int) -> dict[str, float]:
+    """Precision, recall and F1 from event counts.
+
+    - precision = tp / (tp + fp): when it alarms, how often is it real?
+    - recall    = tp / (tp + fn): of the real anomalies, how many were caught?
+    - f1        = 2 * p * r / (p + r): harmonic mean, high only if BOTH are high.
+
+    When a denominator is 0 (e.g. no predictions at all, so tp + fp == 0),
+    that score is defined as 0.0 instead of raising ZeroDivisionError.
+
+    Args:
+        tp, fp, fn: counts from match_events (or summed across channels).
+
+    Returns:
+        {"precision": ..., "recall": ..., "f1": ...}
+
+    Example:
+        >>> prf1(tp=3, fp=35, fn=0)   # P-1 baseline, window=100, k=3
+        {'precision': 0.0789..., 'recall': 1.0, 'f1': 0.1463...}
+    """
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    recall    = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+    return {"precision": precision,  "recall": recall,  "f1": f1}
