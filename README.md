@@ -61,3 +61,31 @@ Sanity check on 3 channels (S-1 and A-1: point anomalies; P-1: contextual flatli
 - **A-1 is trivial.** Every setting catches it with zero false alarms.
 
 **Limitations:** this covers only 3 channels and is a sanity check, not a benchmark. No best setting is chosen, because picking one by looking at test labels would be data leakage. False alarms are counted per time step rather than per event, and "caught" overstates performance (P-1 at k = 2 scores 3/3 while 89% of its flags are wrong). Phase 3 replaces this with event-level precision, recall and F1 across all 81 channels.
+
+### Phase 3: evaluation framework ([notebook](notebooks/03_evaluation.ipynb), [code](src/evaluation/metrics.py))
+
+Detectors are scored at the **event level**: consecutive flagged steps are grouped into one alarm event, a labelled anomaly counts as caught (TP) if any alarm overlaps it and missed (FN) otherwise, and an alarm that overlaps no anomaly is a false alarm (FP). Counts are summed over all 81 labelled channels before computing precision, recall and F1. A **random detector** that ignores the data is scored the same way, as a control.
+
+**Baseline results (rolling z-score, window 100, k 3), event-level**
+
+| | Channels | Caught | False alarms | Missed | Precision | Recall | F1 |
+|---|---|---|---|---|---|---|---|
+| All | 81 | 88 | 1,580 | 16 | 0.053 | 0.846 | 0.099 |
+| MSL | 27 | 30 | 438 | 6 | 0.064 | 0.833 | 0.119 |
+| SMAP | 54 | 58 | 1,142 | 10 | 0.048 | 0.853 | 0.091 |
+
+**F1 under three scoring methods**
+
+| Method | Baseline | Random (0.1% of steps) | Random (1%) | Random (5%) |
+|---|---|---|---|---|
+| Point-wise | 0.042 | 0.002 | 0.018 | 0.071 |
+| Point-adjusted | 0.914 | 0.883 | **0.951** | 0.850 |
+| Event-level | 0.099 | **0.104** | 0.033 | 0.009 |
+
+**Takeaways**
+- **The baseline catches most anomalies but is unusable as an alarm system:** about 18 false alarms per real one, concentrated in a few noisy channels (F-1, F-2 and P-3 produce 100–200 each).
+- **Point-adjusted scoring inflates everything.** It counts a whole anomaly as detected if any one step is flagged. The baseline jumps from F1 0.10 to 0.91, and a random detector scores 0.95, higher than the baseline. This widely used metric can't separate a detector from coin flips.
+- **At event level, the baseline is no better than chance** (0.099 vs 0.104 for sparse random flags). 12.5% of test steps are inside labelled anomalies, and labels average 612 steps, so random alarms land in them fairly often.
+- **Every future detector is reported against both the baseline and the random control.** The LSTM has to beat both.
+
+**Limitations:** random scores come from a single seed; only one baseline setting was scored; micro-averaging lets noisy channels dominate precision; "any overlap" event matching is still lenient towards long anomalies.

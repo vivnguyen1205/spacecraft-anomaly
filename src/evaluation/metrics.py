@@ -119,3 +119,44 @@ def prf1(tp: int, fp: int, fn: int) -> dict[str, float]:
     recall    = tp / (tp + fn) if (tp + fn) > 0 else 0.0
     f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
     return {"precision": precision,  "recall": recall,  "f1": f1}
+
+
+def point_counts(
+    flags: np.ndarray, labels: list[tuple[int, int]], adjust: bool = False
+) -> dict[str, int]:
+    """Count TP / FP / FN per time step, optionally with point adjustment.
+
+    Point-wise scoring treats every time step as its own yes/no prediction:
+    a flagged step inside a labelled range is a TP, a flagged step outside
+    every range is an FP, and an unflagged step inside a range is an FN.
+
+    Point adjustment (adjust=True) is a common but inflating convention:
+    if ANY step inside a labelled range is flagged, EVERY step in that range
+    counts as flagged. One lucky flag inside a 3,000-step anomaly turns into
+    3,000 true positives. It's implemented here to show how much it flatters
+    a detector, not to report it as the main score.
+
+    Args:
+        flags: 1-D boolean array, one entry per time step.
+        labels: labelled anomaly ranges, inclusive (start, end).
+        adjust: apply point adjustment before counting.
+
+    Returns:
+        {"tp": ..., "fp": ..., "fn": ...}, counted in time steps.
+    """
+    # Ground truth per step: True inside any labelled range (inclusive ends).
+    truth = np.zeros(len(flags), dtype=bool)
+    for start, end in labels:
+        truth[start:end + 1] = True
+
+    pred = flags.astype(bool).copy()   # copy so the caller's flags aren't modified
+    if adjust:
+        for start, end in labels:
+            if pred[start:end + 1].any():
+                pred[start:end + 1] = True
+
+    return {
+        "tp": int((pred & truth).sum()),
+        "fp": int((pred & ~truth).sum()),
+        "fn": int((~pred & truth).sum()),
+    }
