@@ -44,4 +44,3 @@ def make_windows(values: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarra
         y_list.append(values[i+window])
 
     return np.array(X_list), np.array(y_list)
-
