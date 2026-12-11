@@ -8,6 +8,7 @@ didn't expect: a candidate anomaly.
 This file grows step by step through Phase 4.
   4.1 make_windows: time series -> (window, next value) examples
   4.3 LSTMForecaster: the model
+  4.5 predict: run a trained model over many windows
 """
 
 import numpy as np
@@ -97,4 +98,26 @@ class LSTMForecaster(nn.Module):
 
         # Step 3: turn that summary into one number, the predicted next value.
         return self.head(last)           # (batch, 1)
+
+
+@torch.no_grad()
+def predict(model: nn.Module, X: np.ndarray, batch_size: int = 512) -> np.ndarray:
+    """Run a trained model over many windows and return every prediction.
+
+    Like evaluate() in the notebook, but it keeps the guesses instead of
+    averaging a loss, so they can be plotted and compared with the real values.
+
+    Args:
+        model: a trained LSTMForecaster.
+        X: windows from make_windows, shape (n, window).
+        batch_size: windows per forward pass. Bigger is faster but uses more
+            memory; the result is the same either way.
+
+    Returns:
+        Predictions, shape (n,): one guess per window, for the value right after it.
+    """
+    model.eval()                                   # dropout OFF: use every note
+    X_t = torch.tensor(X, dtype=torch.float32).unsqueeze(-1)   # (n, window, 1)
+    preds = [model(X_t[i:i + batch_size]) for i in range(0, len(X_t), batch_size)]
+    return torch.cat(preds).squeeze(-1).numpy()   # (n, 1) -> (n,)
 
