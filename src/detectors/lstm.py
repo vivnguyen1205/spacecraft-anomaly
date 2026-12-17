@@ -9,11 +9,19 @@ This file grows step by step through Phase 4.
   4.1 make_windows: time series -> (window, next value) examples
   4.3 LSTMForecaster: the model
   4.5 predict: run a trained model over many windows
+  4.6 smooth: trailing rolling mean of the errors
+  4.7 train_model: the notebook's training loop + early stopping, as one function
 """
 
+import copy
+import time
+from typing import Callable
+
 import numpy as np
+import pandas as pd
 import torch
 from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
 
 def make_windows(values: np.ndarray, window: int) -> tuple[np.ndarray, np.ndarray]:
@@ -121,3 +129,94 @@ def predict(model: nn.Module, X: np.ndarray, batch_size: int = 512) -> np.ndarra
     preds = [model(X_t[i:i + batch_size]) for i in range(0, len(X_t), batch_size)]
     return torch.cat(preds).squeeze(-1).numpy()   # (n, 1) -> (n,)
 
+
+
+def smooth(errors: np.ndarray, window: int) -> np.ndarray:
+    """Trailing rolling mean: each step averages itself and the window-1 steps before it.
+
+    Trailing (backward-looking) so it also works on a live stream, where
+    future values don't exist yet. min_periods=1 gives a value for the
+    first few steps too.
+    """
+    return pd.Series(errors).rolling(window, min_periods=1).mean().to_numpy()
+
+
+def _run_epoch(model, loader, loss_fn, optimizer=None) -> float:
+    """One pass over a loader. Trains if an optimizer is given, otherwise only measures."""
+    training = optimizer is not None
+    model.train(training)                  # dropout ON for training, OFF for measuring
+    total = 0.0
+    with torch.set_grad_enabled(training):
+        for xb, yb in loader:
+            pred = model(xb)
+            loss = loss_fn(pred, yb)
+            if training:
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+            total += loss.item() * len(xb)
+    return total / len(loader.dataset)
+
+
+def train_model(
+    X: np.ndarray,
+    y: np.ndarray,
+    val_frac: float = 0.2,
+    max_epochs: int = 50,
+    patience: int = 5,
+    batch_size: int = 64,
+    lr: float = 1e-3,
+    seed: int = 0,
+    log: Callable[[str], None] | None = None,
+) -> tuple[LSTMForecaster, dict]:
+    """Train one LSTMForecaster with a time-based validation split and early stopping.
+
+    The same steps as notebook 04, sections 4.4 and early stopping:
+    the last val_frac of the windows are held out for validation, the
+    best weights (lowest val loss) are kept, and training stops after
+    `patience` epochs without improvement.
+
+    Args:
+        X: windows from make_windows, shape (n, window).
+        y: targets, shape (n,).
+        log: optional function to report each epoch (e.g. print).
+
+    Returns:
+        model: with the best weights loaded.
+        info: best_val, epochs run, best epoch, seconds, and the val split index.
+    """
+    torch.manual_seed(seed)
+    n_val = max(1, int(val_frac * len(X)))
+    X_t = torch.tensor(X, dtype=torch.float32).unsqueeze(-1)
+    y_t = torch.tensor(y, dtype=torch.float32).unsqueeze(-1)
+    train_loader = DataLoader(TensorDataset(X_t[:-n_val], y_t[:-n_val]), batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(TensorDataset(X_t[-n_val:], y_t[-n_val:]), batch_size=512)
+
+    model = LSTMForecaster()
+    loss_fn = nn.MSELoss()
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+
+    best_val, best_state, best_epoch, bad_epochs = float("inf"), None, 0, 0
+    start = time.time()
+    for epoch in range(1, max_epochs + 1):
+        train_loss = _run_epoch(model, train_loader, loss_fn, optimizer)
+        val_loss = _run_epoch(model, val_loader, loss_fn)
+        if val_loss < best_val:
+            best_val, best_epoch, bad_epochs = val_loss, epoch, 0
+            best_state = copy.deepcopy(model.state_dict())
+        else:
+            bad_epochs += 1
+        if log:
+            log(f"  epoch {epoch:2d} | train {train_loss:.5f} | val {val_loss:.5f}")
+        if bad_epochs >= patience:
+            break
+
+    model.load_state_dict(best_state)
+    info = {
+        "best_val": best_val,
+        "best_epoch": best_epoch,
+        "epochs_run": epoch,
+        "seconds": time.time() - start,
+        "n_val": n_val,
+    }
+    return model, info
