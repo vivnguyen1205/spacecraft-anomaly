@@ -1,0 +1,13 @@
+# Local services for the streaming pipeline (Phase 5+).
+# Start:  docker compose up -d      Stop:  docker compose down
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"            # Redis's standard port, reachable from your Mac
+    command: ["redis-server", "--appendonly", "yes"]   # also write every change to disk, so a restart keeps the stream
+    volumes:
+      - redis-data:/data       # where that disk copy lives (survives `docker compose down`)
+
+volumes:
+  redis-data:
