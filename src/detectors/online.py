@@ -60,19 +60,41 @@ class ChannelDetector:
         self.alarm_start: int | None = None
 
     def update(self, step: int, value: float) -> StepResult:
-        """Handle one new point: predict it, score the miss, update the alarm state."""
-        # 1. Predict this step from the last WINDOW values. predict() takes a batch of
-        #    windows, shape (n, WINDOW); [None, :] makes our one window a batch of 1.
-        prediction = float(predict(self.model, np.array(self.window)[None, :])[0])
+        """Handle one new point. Same as a batch of one."""
+        return self.update_batch([step], [value])[0]
 
-        # 2. How wrong was it, and the average miss over the last SMOOTH steps.
+    def update_batch(self, steps: list[int], values: list[float]) -> list[StepResult]:
+        """Handle several consecutive points of this channel with ONE model call (Phase 5.5).
+
+        Point k is predicted from the WINDOW values just before it. Those are the
+        stored window plus points 0..k-1 of this batch, all of which have arrived,
+        so every window can be built up front and predicted together. Predictions
+        are identical to doing it one point at a time; it's just one forward pass
+        instead of len(values).
+        """
+        if not values:
+            return []
+        n = len(values)
+
+        # 1. Predict every point in the batch at once.
+        #    history = [stored 250 values][batch values]; point k's window is history[k : k + WINDOW]
+        #    Its last value is history[k + WINDOW - 1]: the point right BEFORE point k (never point k itself).
+        history = np.concatenate([np.array(self.window), np.asarray(values, dtype=float)])
+        windows = np.lib.stride_tricks.sliding_window_view(history, WINDOW)[:n]   # shape (n, WINDOW), no copying
+        predictions = predict(self.model, windows)
+
+        # 2. Errors, smoothing and alarms stay one point at a time (they're cheap, and order matters).
+        results = [self._score(step, float(value), float(pred)) for step, value, pred in zip(steps, values, predictions)]
+
+        # 3. Only now remember the batch's values for the next predictions.
+        self.window.extend(values)
+        return results
+
+    def _score(self, step: int, value: float, prediction: float) -> StepResult:
+        """Error, smoothed error and alarm state for one point whose prediction is known."""
         error = abs(prediction - value)
         self.errors.append(error)          # deque(maxlen=SMOOTH): the oldest error drops off
         smoothed = float(np.mean(self.errors))
-
-        # 3. Remember this value for the NEXT prediction. Only after predicting: appending
-        #    first would let the model see the answer it's meant to guess.
-        self.window.append(value)
 
         # --- Alarm state: like flags_to_events, but one step at a time ---
         flagged = smoothed > self.threshold

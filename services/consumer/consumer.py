@@ -50,11 +50,18 @@ def consume(
     crash_after: int | None = None,
     idle_exit: float | None = None,
     handler: Callable[[dict[str, str]], None] | None = None,
+    batch_handler: Callable[[list[dict[str, str]]], None] | None = None,
+    count: int = 10,
 ) -> int:
     """Read, handle and acknowledge entries until there's nothing new for idle_exit seconds.
 
     handler: called with each entry's fields. Default: just record that it was seen.
     The detector service (5.4) passes its own handler and reuses this loop.
+    batch_handler: called ONCE per read with every entry's fields (5.5 batching).
+        All of them are acked together afterwards, so a crash mid-batch leaves the
+        whole batch pending and it's handled again on restart.
+    count: the most entries to read at once. Bigger = fewer round trips and bigger
+        batches, but more entries to redo after a crash.
     """
     read_from = "0"   # start with MY pending entries (left over from a crash); switch to ">" when done
     handled = 0
@@ -62,7 +69,7 @@ def consume(
     while True:
         # Read up to 10 entries through the group. Redis tracks the group's position.
         # block=1000: wait up to 1 s for new data (only matters for ">")
-        response = r.xreadgroup(group, consumer, {stream: read_from}, count=10, block=1000)
+        response = r.xreadgroup(group, consumer, {stream: read_from}, count=count, block=1000)
 
         entries = response[0][1] if response else []
         if not entries:
@@ -74,6 +81,12 @@ def consume(
                 idle_exit -= 1
                 if idle_exit <= 0:
                     return handled
+            continue
+
+        if batch_handler is not None:
+            batch_handler([fields for _, fields in entries])
+            r.xack(stream, group, *[entry_id for entry_id, _ in entries])   # one XACK for the whole batch
+            handled += len(entries)
             continue
 
         for entry_id, fields in entries:
