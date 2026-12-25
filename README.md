@@ -89,3 +89,29 @@ Detectors are scored at the **event level**: consecutive flagged steps are group
 - **Every future detector is reported against both the baseline and the random control.** The LSTM has to beat both.
 
 **Limitations:** random scores come from a single seed; only one baseline setting was scored; micro-averaging lets noisy channels dominate precision; "any overlap" event matching is still lenient towards long anomalies.
+
+### Phase 4: LSTM forecasting detector ([notebook](notebooks/04_lstm.ipynb), [code](src/detectors/lstm.py), [training script](scripts/train_all_lstm.py))
+
+One model per channel predicts the next value from the previous 250 (2 stacked LSTM layers of 80 units, dropout 0.3, about 78k parameters). It is trained on the first 80% of the channel's normal data with early stopping on the last 20%, split by time. On test data the absolute prediction error is smoothed (trailing mean over 30 steps) and flagged when it exceeds mean + 3 std of the smoothed validation error. Training all 81 channels took 2.5 hours on a laptop CPU.
+
+**Event-level results, all 81 channels**
+
+| Detector | Caught | False alarms | Missed | Precision | Recall | F1 |
+|---|---|---|---|---|---|---|
+| Random (best rate) | | | | | | 0.104 |
+| Rolling z-score baseline | 88 | 1,580 | 16 | 0.053 | 0.846 | 0.099 |
+| **LSTM** | **92** | **558** | **12** | **0.142** | **0.885** | **0.244** |
+
+| LSTM by spacecraft | Caught | False alarms | Missed | F1 |
+|---|---|---|---|---|
+| MSL (27 channels) | 31 | 105 | 5 | 0.360 |
+| SMAP (54 channels) | 61 | 453 | 7 | 0.210 |
+
+**Takeaways**
+- **The LSTM is the first detector that clearly beats chance:** F1 0.244 vs about 0.10 for both the baseline and random. It catches slightly more anomalies than the baseline, with about a third of the false alarms.
+- **It is still too noisy for operators:** about 6 false alarms per real anomaly. Three channels (T-1, E-5, A-7) produce half of them.
+- **Predicting better is not detecting better.** On 44 of 81 channels the LSTM forecasts worse than "repeat the last value". The 37 channels where it forecasts better are the busy ones, and they produce 87% of its false alarms.
+- **A forecaster can't see a signal going quiet.** P-1's anomalies are flatlines, which are easy to predict, so the error drops during them and all three are missed.
+- **Point-adjusted F1 ranks the detectors backwards** (LSTM 0.594, baseline 0.914, random 0.951), because it rewards flagging many steps.
+
+**Limitations:** a single setting (smoothing 30, k 3) and training seed; a simple mean + k·std threshold instead of the paper's nonparametric dynamic thresholding and false-alarm pruning; one step ahead instead of the paper's ten.
