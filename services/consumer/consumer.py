@@ -16,6 +16,7 @@ Run from the project root (Redis up, replayer sending or already sent):
 
 import argparse
 import os
+from typing import Callable
 
 import redis
 
@@ -48,8 +49,13 @@ def consume(
     consumer: str,
     crash_after: int | None = None,
     idle_exit: float | None = None,
+    handler: Callable[[dict[str, str]], None] | None = None,
 ) -> int:
-    """Read, handle and acknowledge entries until there's nothing new for idle_exit seconds."""
+    """Read, handle and acknowledge entries until there's nothing new for idle_exit seconds.
+
+    handler: called with each entry's fields. Default: just record that it was seen.
+    The detector service (5.4) passes its own handler and reuses this loop.
+    """
     read_from = "0"   # start with MY pending entries (left over from a crash); switch to ">" when done
     handled = 0
 
@@ -71,7 +77,10 @@ def consume(
             continue
 
         for entry_id, fields in entries:
-            handle(r, group, fields)
+            if handler is not None:
+                handler(fields)
+            else:
+                handle(r, group, fields)
             handled += 1
 
             if crash_after is not None and handled >= crash_after:
