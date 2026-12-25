@@ -26,7 +26,16 @@ kaggle datasets download -d patrickfleith/nasa-anomaly-detection-dataset-smap-ms
 curl -o data/labeled_anomalies.csv https://raw.githubusercontent.com/khundman/telemanom/master/labeled_anomalies.csv
 ```
 
-Layout: `notebooks/` for experiments, `src/` for reusable code.
+Layout: `notebooks/` for experiments, `src/` for reusable code, `services/` for the streaming pipeline, `scripts/` for long batch jobs.
+
+**Run the streaming pipeline** (needs Docker and the trained models from `scripts/train_all_lstm.py`), each command in its own terminal:
+
+```bash
+docker compose up -d                                                         # Redis
+python -m services.detector.detector                                         # waits for data
+python -m services.monitor.lag                                               # optional: backlog every second
+python -m services.replayer.replayer --channels P-1 --rate 100 --reset       # the "fake spacecraft"
+```
 
 ## Results
 
@@ -115,3 +124,42 @@ One model per channel predicts the next value from the previous 250 (2 stacked L
 - **Point-adjusted F1 ranks the detectors backwards** (LSTM 0.594, baseline 0.914, random 0.951), because it rewards flagging many steps.
 
 **Limitations:** a single setting (smoothing 30, k 3) and training seed; a simple mean + k·std threshold instead of the paper's nonparametric dynamic thresholding and false-alarm pruning; one step ahead instead of the paper's ten.
+
+### Phase 5: streaming pipeline ([notebook](notebooks/05_streaming.ipynb), [services](services/), [online detector](src/detectors/online.py))
+
+```
+replayer  ──XADD──▶  Redis Stream "telemetry"  ──XREADGROUP──▶  detector service  ──▶  alarms (Redis hash "anomalies")
+(test .npy files,         (append-only log,          (consumer group,        (per-channel LSTM,
+ fixed rate)               persisted to disk)          XACK after handling)     250-value window)
+```
+
+- **Replayer** sends one point per channel every 1/rate seconds. Each step is scheduled at `start + step / rate` rather than sleeping a fixed interval, so per-send overhead doesn't build up into drift (200 steps at 20/s took 10.0 s).
+- **Detector** keeps, per channel, the last 250 values and the last 30 errors, and turns each point into a prediction, an error, a smoothed error and an alarm state. Fed P-1's test file one point at a time, it raises **exactly the same alarms as the offline batch code** (steps 5017 and 7339–7343; predictions agree to 2e-7).
+
+**Crash recovery (at-least-once delivery).** The detector reads through a consumer group and acknowledges each entry only after handling it. Test: 200 points, consumer killed after handling 57.
+
+| | Result |
+|---|---|
+| Pending after the crash | 4 (the last batch: delivered, not acked) |
+| Handled after restart | 144 (4 pending + 140 new) |
+| Unique points handled / still pending | 200 / 0 |
+| Handled twice | 1 (the point being handled at the moment of the crash) |
+
+Repeats are made harmless: the detector skips steps it has already seen for a channel (a duplicate would corrupt the 250-value window), and alarms are stored by key (`P-1:5017`), so a rewrite overwrites rather than duplicates.
+
+**Backpressure.** P-1 replayed at increasing rates; lag = entries waiting for the detector.
+
+| Replay rate | Detector | Peak backlog | Time to catch up after the burst |
+|---|---|---|---|
+| 100 points/s | one prediction per point (~170/s) | 0 | — |
+| 500 points/s | one prediction per point (~170/s) | 3,879 (alarms ~25 s late) | 36 s |
+| 500 points/s | **batched**, up to 100 per forward pass (~1,000/s) | 9 | — |
+| 2,000 points/s | batched (~1,000/s) | 5,604 | 6 s |
+
+**Takeaways**
+- **The queue absorbs bursts but can't fix a slow consumer.** Below capacity the backlog stays at zero; above it, it grows by (in − out) every second and alarms arrive later and later. No data was lost in any run.
+- **A spacecraft can't be slowed down**, so classic backpressure (making the producer wait) isn't an option: the detector has to keep up.
+- **Batching gave about 5× throughput with identical alarms.** Every point's window only contains earlier points, so predicting a batch at once changes nothing but speed. Reads return whatever is waiting, so batches don't add delay at low rates.
+- **Scaling out needs partitioning by channel.** A consumer group hands entries to whichever consumer asks, which would split one channel's points across detectors and break their windows. More detectors means splitting channels between them (or one stream per channel), the same idea as Kafka partitions.
+
+**Limitations:** detector state lives in memory, so after a restart a channel's window is refilled from the end of its training data instead of the last values it saw (it should be rebuilt from the stream); one detector process; tested on P-1 only; Redis is a single node.
