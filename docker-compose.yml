@@ -9,5 +9,17 @@ services:
     volumes:
       - redis-data:/data       # where that disk copy lives (survives `docker compose down`)
 
+  timescaledb:
+    image: timescale/timescaledb:latest-pg17   # Postgres 17 with the TimescaleDB extension
+    ports:
+      - "5432:5432"            # Postgres's standard port
+    environment:
+      POSTGRES_DB: telemetry
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres   # local development only: the port is only on your Mac
+    volumes:
+      - timescale-data:/var/lib/postgresql/data   # the database files (survive `docker compose down`)
+
 volumes:
   redis-data:
+  timescale-data:
