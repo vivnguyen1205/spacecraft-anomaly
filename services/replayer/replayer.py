@@ -4,7 +4,7 @@ It reads one or more channels' test files and sends one point per channel
 every 1/rate seconds to a Redis Stream, as if the data were arriving live.
 
 Each stream entry looks like:
-    {"chan": "P-1", "step": "42", "value": "-0.6951619", "cmds": "3,7"}
+    {"chan": "P-1", "step": "42", "value": "-0.6951619", "cmds": "3,7", "ts": "1798235556.07"}
 `cmds` lists the command flags (columns 1+ of the .npy file) that are on at
 that step. It's empty most of the time. The LLM explainer will use it later.
 
@@ -29,14 +29,20 @@ def load_channel(chan: str) -> np.ndarray:
     return np.load(DATA / f"{chan}.npy")
 
 
-def to_entry(chan: str, step: int, row: np.ndarray) -> dict[str, str]:
-    """One stream entry. Redis stores text, so every field becomes a string."""
+def to_entry(chan: str, step: int, row: np.ndarray, ts: float) -> dict[str, str]:
+    """One stream entry. Redis stores text, so every field becomes a string.
+
+    ts is the send time (seconds since 1970). It travels with the point, so a point
+    redelivered after a crash keeps its original time: the database uses
+    (chan, step, time) to recognise it as a duplicate (Phase 6).
+    """
     active = np.flatnonzero(row[1:])   # indices of the command flags that are on
     return {
         "chan": chan,
         "step": str(step),
         "value": repr(float(row[0])),   # repr keeps full float precision
         "cmds": ",".join(map(str, active)),
+        "ts": repr(ts),
     }
 
 
@@ -71,7 +77,7 @@ def replay(
 
         for chan, data in channels.items():
             if step < len(data):   # channels have different lengths; a short one just stops
-                r.xadd(stream, to_entry(chan, step, data[step]))   # this step's row -> dict of strings
+                r.xadd(stream, to_entry(chan, step, data[step], time.time()))   # this step's row -> dict of strings
                 sent += 1
 
         if step % int(rate * 10) == 0:   # progress roughly every 10 seconds
