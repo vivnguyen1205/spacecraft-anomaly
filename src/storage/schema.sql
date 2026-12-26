@@ -25,6 +25,11 @@ SELECT create_hypertable('points', by_range('time', INTERVAL '1 day'), if_not_ex
 -- Dashboards ask "this channel, recent time range": index exactly that.
 CREATE INDEX IF NOT EXISTS points_chan_time ON points (chan, time DESC);
 
+-- Phase 7: the command flags that were on at each step (e.g. '3,7', or '' for none),
+-- so the explainer can say "command 3 was sent just before the alarm".
+-- Added with ALTER so an existing database gets it too: old rows get the default ''.
+ALTER TABLE points ADD COLUMN IF NOT EXISTS cmds TEXT NOT NULL DEFAULT '';
+
 -- One row per alarm. Small (hundreds of rows, not millions), so a normal table.
 CREATE TABLE IF NOT EXISTS anomalies (
     chan        TEXT        NOT NULL,

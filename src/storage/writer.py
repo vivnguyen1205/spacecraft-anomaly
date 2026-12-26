@@ -12,8 +12,8 @@ from datetime import datetime
 import psycopg
 
 INSERT_POINTS = """
-    INSERT INTO points (time, chan, step, value, prediction, error, smoothed, threshold, in_alarm)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    INSERT INTO points (time, chan, step, value, prediction, error, smoothed, threshold, in_alarm, cmds)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON CONFLICT DO NOTHING
 """
 
@@ -47,10 +47,11 @@ class PointRow:
     smoothed: float
     threshold: float
     in_alarm: bool
+    cmds: str = ""   # command flags on at this step, e.g. "3,7" ("" = none)
 
     def as_tuple(self) -> tuple:
         return (self.time, self.chan, self.step, self.value, self.prediction,
-                self.error, self.smoothed, self.threshold, self.in_alarm)
+                self.error, self.smoothed, self.threshold, self.in_alarm, self.cmds)
 
 
 @dataclass

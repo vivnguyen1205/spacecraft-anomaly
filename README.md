@@ -163,3 +163,22 @@ Repeats are made harmless: the detector skips steps it has already seen for a ch
 - **Scaling out needs partitioning by channel.** A consumer group hands entries to whichever consumer asks, which would split one channel's points across detectors and break their windows. More detectors means splitting channels between them (or one stream per channel), the same idea as Kafka partitions.
 
 **Limitations:** detector state lives in memory, so after a restart a channel's window is refilled from the end of its training data instead of the last values it saw (it should be rebuilt from the stream); one detector process; tested on P-1 only; Redis is a single node.
+
+### Phase 6: storage + dashboard ([notebook](notebooks/06_storage.ipynb), [schema](src/storage/schema.sql), [writer](src/storage/writer.py), [dashboard](services/dashboard/app.py))
+
+```
+replayer → Redis → detector ──(one transaction per batch, then XACK)──▶ TimescaleDB ──▶ Streamlit dashboard
+```
+
+- **Storage:** every scored point goes into a TimescaleDB hypertable `points` (chunked by day), and every alarm into `anomalies`. The detector writes each batch in one transaction and acknowledges it in Redis only after the commit.
+- **Idempotent writes:** the primary key `(chan, step, time)` plus `ON CONFLICT DO NOTHING` makes a redelivered point a no-op. `time` is the replayer's send time, carried in the message, so a redelivery has the same key.
+- **Dashboard:** status, real vs predicted, smoothed error vs threshold, shaded alarms and an alarm list, refreshing every 2 s. Above 1,500 points it downsamples with `time_bucket`: a min–max band for the value and the max for the error, so spikes aren't averaged away.
+
+| Test | Result |
+|---|---|
+| Batch insert vs one row + commit at a time | 11,485 vs 411 rows/s (28×) |
+| Clean run, P-1 | 8,505 rows, 2 alarms, 0 pending |
+| `kill -9` mid-run, then restart | 8,505 unique rows, same 2 alarms, 0 pending |
+| Whole stream redelivered (group rewound) | still 8,505 rows and 2 alarms |
+
+**Limitations:** Streamlit re-runs Python per viewer and refresh (fine for one operator, not for many); only a few channels tested. Query-plan checks (`EXPLAIN ANALYZE`), scale tests, compression and continuous aggregates are deferred to Phase 8, when all 81 channels provide enough data for performance to matter.

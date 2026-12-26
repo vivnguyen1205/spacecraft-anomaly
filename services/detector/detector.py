@@ -53,7 +53,7 @@ class DetectorService:
 
     def handle_batch(self, entries: list[dict[str, str]]) -> None:
         """Handle every entry from one read: group by channel, one model call per channel, one DB write."""
-        by_chan: dict[str, list[tuple[int, float, datetime]]] = {}
+        by_chan: dict[str, list[tuple[int, float, datetime, str]]] = {}
         for fields in entries:
             chan, step = fields["chan"], int(fields["step"])
             # A redelivered point (at-least-once) must not be fed in twice: it would put a
@@ -62,17 +62,19 @@ class DetectorService:
                 self.skipped += 1
                 continue
             self.last_step[chan] = step
-            by_chan.setdefault(chan, []).append((step, float(fields["value"]), to_time(fields["ts"])))
+            by_chan.setdefault(chan, []).append(
+                (step, float(fields["value"]), to_time(fields["ts"]), fields.get("cmds", ""))
+            )
 
         points: list[PointRow] = []
         alarms: list[AlarmStart | AlarmEnd] = []
         for chan, batch in by_chan.items():
             det = self.detector_for(chan)
-            steps = [step for step, _, _ in batch]
-            values = [value for _, value, _ in batch]
-            for (step, value, t), result in zip(batch, det.update_batch(steps, values)):
+            steps = [step for step, _, _, _ in batch]
+            values = [value for _, value, _, _ in batch]
+            for (step, value, t, cmds), result in zip(batch, det.update_batch(steps, values)):
                 points.append(PointRow(t, chan, step, value, result.prediction, result.error,
-                                       result.smoothed, det.threshold, result.in_alarm))
+                                       result.smoothed, det.threshold, result.in_alarm, cmds))
                 if result.event is not None:
                     alarms.append(self.to_alarm(chan, result.event, t))
                 self.prev_time[chan] = t
